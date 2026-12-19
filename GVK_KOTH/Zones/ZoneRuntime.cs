@@ -68,7 +68,7 @@ namespace GVK.Koth.Zones
         /// <summary>Participants counted at the last check, for status and the HUD.</summary>
         public int LastParticipantCount { get; set; }
 
-        public long LootContainerId;
+        public readonly LootContainerCache LootContainers = new LootContainerCache();
         public double SecondsToNextLootAttempt;
 
         /// <summary>Copies the bar and loot counter into the saved state.</summary>

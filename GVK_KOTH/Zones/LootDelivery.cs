@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using GVK.Koth.Core;
 using GVK.Koth.Core.Config;
 using Sandbox.Game.Entities;
 using Sandbox.Game.World;
@@ -13,24 +14,36 @@ using VRageMath;
 
 namespace GVK.Koth.Zones
 {
+    /// <summary>A zone's loot containers found by name, kept between drops. Game thread only.</summary>
+    public sealed class LootContainerCache
+    {
+        public readonly List<IMyCargoContainer> Containers = new List<IMyCargoContainer>();
+        public DateTime NextRescanUtc = DateTime.MinValue;
+    }
+
     /// <summary>
-    /// Puts loot into a zone's public container, found by name inside the zone. Game thread only.
+    /// Puts loot into a zone's public containers, found by name inside the zone. Each drop goes into a random
+    /// one; a full one is skipped. Game thread only.
     /// </summary>
     public static class LootDelivery
     {
+        /// <summary>Safety rescan so a container added to the site is picked up without a restart.</summary>
+        private static readonly TimeSpan RescanInterval = TimeSpan.FromSeconds(60);
+
         private static readonly List<VRage.Game.Entity.MyEntity> Entities = new List<VRage.Game.Entity.MyEntity>();
+        private static readonly Random Rng = new Random();
 
         /// <summary>
-        /// Delivers one drop. Returns false (nothing added) if the container is missing, unloaded or too full,
-        /// so the drop stays queued.
+        /// Delivers one drop to a random loot container, trying the others if it is full. Returns false (nothing
+        /// added) if none exists, is loaded or has room, so the drop stays queued.
         /// </summary>
-        public static bool TryDeliver(ZoneProfile zone, Vector3D center, ref long cachedContainerId, out IMyCargoContainer container)
+        public static bool TryDeliver(ZoneProfile zone, Vector3D center, LootContainerCache cache, out IMyCargoContainer container)
         {
-            container = FindContainer(zone, center, ref cachedContainerId);
-            if (container == null)
+            container = null;
+            Refresh(zone, center, cache);
+            if (cache.Containers.Count == 0)
                 return false;
 
-            var inventory = container.GetInventory();
             var items = new List<(MyDefinitionId Id, MyObjectBuilder_PhysicalObject Builder, int Amount)>();
             foreach (var loot in zone.Loot)
             {
@@ -49,31 +62,54 @@ namespace GVK.Koth.Zones
                 items.Add((id, builder, loot.Amount));
             }
 
-            // All or nothing: a half-delivered drop would be hard to account for.
-            if (items.Count == 0 || items.Any(i => !inventory.CanItemsBeAdded(i.Amount, i.Id)))
+            if (items.Count == 0)
                 return false;
 
-            foreach (var item in items)
-                inventory.AddItems(item.Amount, item.Builder);
-            return true;
+            return LootPicker.TryPlace(cache.Containers, Rng, target =>
+            {
+                var inventory = target.GetInventory();
+                // All or nothing: a half-delivered drop would be hard to account for.
+                if (items.Any(i => !inventory.CanItemsBeAdded(i.Amount, i.Id)))
+                    return false;
+
+                foreach (var item in items)
+                    inventory.AddItems(item.Amount, item.Builder);
+                return true;
+            }, out container);
         }
 
         /// <summary>
-        /// The one loot container for this zone: named LootContainerName, inside the zone, on a grid an NPC owns
-        /// (majority owner), nearest the zone centre. Player-built containers never qualify, even unowned ones.
+        /// Drops closed or no-longer-valid entries, and rescans the zone when the list is empty, lost an entry
+        /// or is older than <see cref="RescanInterval"/>. Between rescans a drop costs only the validity checks.
         /// </summary>
-        private static IMyCargoContainer FindContainer(ZoneProfile zone, Vector3D center, ref long cachedId)
+        private static void Refresh(ZoneProfile zone, Vector3D center, LootContainerCache cache)
         {
             double radiusSq = zone.Radius * zone.Radius;
 
-            if (cachedId != 0 && MyEntities.TryGetEntityById(cachedId, out var cached)
-                && cached is IMyCargoContainer known && IsValid(known, zone, center, radiusSq))
-                return known;
+            bool lost = false;
+            for (int i = cache.Containers.Count - 1; i >= 0; i--)
+            {
+                if (IsValid(cache.Containers[i], zone, center, radiusSq))
+                    continue;
+                cache.Containers.RemoveAt(i);
+                lost = true;
+            }
 
-            cachedId = 0;
-            IMyCargoContainer best = null;
-            double bestDistSq = double.MaxValue;
+            DateTime now = DateTime.UtcNow;
+            if (!lost && cache.Containers.Count > 0 && now < cache.NextRescanUtc)
+                return;
 
+            cache.NextRescanUtc = now + RescanInterval;
+            Scan(zone, center, radiusSq, cache.Containers);
+        }
+
+        /// <summary>
+        /// Fills <paramref name="found"/> with every loot container of this zone: named LootContainerName, inside
+        /// the zone, on a grid an NPC owns (majority owner). Player-built containers never qualify, even unowned ones.
+        /// </summary>
+        private static void Scan(ZoneProfile zone, Vector3D center, double radiusSq, List<IMyCargoContainer> found)
+        {
+            found.Clear();
             Entities.Clear();
             var sphere = new BoundingSphereD(center, zone.Radius);
             MyGamePruningStructure.GetAllTopMostEntitiesInSphere(ref sphere, Entities);
@@ -84,22 +120,11 @@ namespace GVK.Koth.Zones
 
                 foreach (var block in grid.GetFatBlocks())
                 {
-                    if (!(block is IMyCargoContainer cargo) || !IsValid(cargo, zone, center, radiusSq))
-                        continue;
-
-                    double distSq = Vector3D.DistanceSquared(cargo.GetPosition(), center);
-                    if (distSq < bestDistSq)
-                    {
-                        best = cargo;
-                        bestDistSq = distSq;
-                    }
+                    if (block is IMyCargoContainer cargo && IsValid(cargo, zone, center, radiusSq))
+                        found.Add(cargo);
                 }
             }
             Entities.Clear();
-
-            if (best != null)
-                cachedId = best.EntityId;
-            return best;
         }
 
         private static bool IsValid(IMyCargoContainer cargo, ZoneProfile zone, Vector3D center, double radiusSq)

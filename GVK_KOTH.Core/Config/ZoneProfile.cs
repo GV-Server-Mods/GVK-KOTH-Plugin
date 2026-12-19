@@ -85,7 +85,7 @@ namespace GVK.Koth.Core.Config
         public int PointsPerLoot { get; set; } = 10;
         public List<LootItem> Loot { get; set; } = new List<LootItem>();
 
-        /// <summary>Name of the public container inside the zone that receives the loot.</summary>
+        /// <summary>Name of the public containers inside the zone that receive the loot; each drop goes into a random one that has room.</summary>
         public string LootContainerName { get; set; } = "KOTH Loot";
 
         // --- Rules (0 = off), enforced around the zone all the time ---
