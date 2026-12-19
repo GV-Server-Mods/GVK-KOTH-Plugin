@@ -300,7 +300,7 @@ namespace GVK.Koth.Zones
             int delivered = 0;
             IMyCargoContainer container = null;
             while (zone.Save.PendingLootDrops > 0
-                && LootDelivery.TryDeliver(zone.Profile, zone.Center, ref zone.LootContainerId, out container))
+                && LootDelivery.TryDeliver(zone.Profile, zone.Center, zone.LootContainers, out container))
             {
                 zone.Save.PendingLootDrops--;
                 delivered++;
