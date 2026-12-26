@@ -2,6 +2,7 @@ using System;
 using System.Reflection;
 using NLog;
 using Sandbox.Common.ObjectBuilders;
+using Sandbox.Definitions;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Weapons;
 using Sandbox.Game.World;
@@ -112,11 +113,14 @@ namespace GVK.Koth.Zones
         private static bool EquipPrefix(MyCharacter __instance, MyDefinitionId? weaponDefinition, ref bool __result)
         {
             var zones = _zones;
-            if (zones.Length == 0 || !weaponDefinition.HasValue || weaponDefinition.Value.TypeId != typeof(MyObjectBuilder_HandDrill))
+            if (zones.Length == 0 || !weaponDefinition.HasValue)
                 return true;
 
             try
             {
+                if (!IsHandDrill(weaponDefinition.Value))
+                    return true;
+
                 long identity = __instance.GetPlayerIdentityId();
                 if (IsNpc(identity))
                     return true;
@@ -139,6 +143,18 @@ namespace GVK.Koth.Zones
             }
 
             return true;
+        }
+
+        // The toolbar asks with the inventory item's id (PhysicalGunObject/HandDrillItem), so look up the tool it becomes.
+        private static bool IsHandDrill(MyDefinitionId id)
+        {
+            if (id.TypeId == typeof(MyObjectBuilder_PhysicalGunObject))
+            {
+                if (!MyDefinitionManager.Static.HandItemExistsFor(id))
+                    return false;
+                id = MyDefinitionManager.Static.TryGetHandItemForPhysicalItem(id).Id;
+            }
+            return id.TypeId == typeof(MyObjectBuilder_HandDrill);
         }
 
         private static int Find(NoDrillZone[] zones, Vector3D position)
