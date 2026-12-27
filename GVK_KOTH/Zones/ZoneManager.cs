@@ -40,6 +40,7 @@ namespace GVK.Koth.Zones
         private readonly Dictionary<string, DateTime> _runningSlots = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _warningsSent = new HashSet<string>();
         private readonly HashSet<string> _spawnFailuresReported = new HashSet<string>();
+        private readonly HashSet<string> _emptyPoolsReported = new HashSet<string>();
 
         private double _secondsSinceSave;
 
@@ -410,10 +411,12 @@ namespace GVK.Koth.Zones
             if (pick != null)
                 return pick.Zone;
 
-            var pool = slot.Pool.Where(name => Find(name)?.Profile.Enabled == true).ToList();
+            var pool = SlotPool.Eligible(slot.Pool, Config.Zones);
             if (pool.Count == 0)
             {
-                _plugin.Alerts.Send($"Slot '{slot.Name}' has no enabled zones to pick from.");
+                // Called every check while the slot runs or warns: alert once per slot occurrence.
+                if (_emptyPoolsReported.Add($"{slot.Name}|{start:o}"))
+                    _plugin.Alerts.Send($"Slot '{slot.Name}' has no enabled zones to pick from.");
                 return null;
             }
 

@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using GVK.Koth.Core;
+using Sandbox.Game.Screens.Helpers;
 using Sandbox.Game.World;
 using Sandbox.ModAPI;
 using VRage.Game.ModAPI;
@@ -50,11 +52,14 @@ namespace GVK.Koth.Services
             try
             {
                 Remove(identityId, name);
-                var gps = MyAPIGateway.Session.GPS.Create(name, description, position, true);
+                var gps = (MyGps)MyAPIGateway.Session.GPS.Create(name, description, position, true);
                 gps.GPSColor = color;
-                if (MySession.Static != null)
-                    gps.DiscardAt = MySession.Static.ElapsedPlayTime + lifetime;
-                MyAPIGateway.Session.GPS.AddGps(identityId, gps);
+                if (MySession.Static?.Gpss == null)
+                    return;
+                // IMyGpsCollection.AddGps drops DiscardAt and sends lifetime 0, which the game turns into 180 s.
+                // A set DiscardAt marks the GPS non-final, so the receiver applies the lifetime passed here.
+                gps.DiscardAt = MySession.Static.ElapsedPlayTime + lifetime;
+                MySession.Static.Gpss.SendAddGpsRequest(identityId, ref gps, 0L, true, GpsLifetime.Seconds(lifetime));
             }
             catch (Exception ex)
             {
