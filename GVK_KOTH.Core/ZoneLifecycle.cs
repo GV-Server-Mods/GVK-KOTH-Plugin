@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using GVK.Koth.Core.Config;
+using System.Linq;
 
 namespace GVK.Koth.Core
 {
@@ -13,14 +13,13 @@ namespace GVK.Koth.Core
         /// <summary>Announce closed and remove its marker; the zone never runs again (lifetime over).</summary>
         Closed,
 
-        /// <summary>Announce closed and remove its marker; it can open again (its slot ended, or an admin stopped it).</summary>
+        /// <summary>Announce closed and remove its marker; it can open again (its slot ended, an admin stopped it, or its grid is gone).</summary>
         ClosedCanReopen
     }
 
-    /// <summary>Open and close rules shared by fixed and NPC zones, and which saved markers still belong.</summary>
+    /// <summary>Open and close rules shared by fixed and NPC zones.</summary>
     public static class ZoneLifecycle
     {
-        /// <summary>A concealed or despawned grid never gets here: the tracker drops it first, and the marker rule handles it.</summary>
         public static NpcClose OnNpcClose(bool ended, bool endedEarly)
         {
             if (ended)
@@ -41,43 +40,8 @@ namespace GVK.Koth.Core
             return fallback;
         }
 
-        /// <summary>
-        /// Whether an NPC zone announced open, whose grid is not here now (concealed, or not found yet after a
-        /// restart), still counts as open: enabled, not stopped or ended, and its slot or lifetime still running.
-        /// </summary>
-        public static bool NpcStillOpen(ZoneProfile profile, bool forcedOn, bool forcedOff, bool ended, bool slotRunningPickedIt, bool withinLifetime)
-        {
-            if (profile == null || !profile.Enabled || forcedOff || ended)
-                return false;
-            if (forcedOn)
-                return true;
-            switch (profile.Activation)
-            {
-                case ZoneActivation.Slot:
-                    return slotRunningPickedIt;
-                case ZoneActivation.Lifetime:
-                    return withinLifetime;
-                default:
-                    return true;
-            }
-        }
-
-        /// <summary>
-        /// A saved marker stays only while its zone really is in that state: open markers while the zone is open,
-        /// "opens at" markers until the slot that picked the zone starts, loot markers while the zone is configured
-        /// and enabled. Anything else (zone stopped, disabled, removed or renamed) is dropped.
-        /// </summary>
-        public static bool KeepMarker(GpsMarkerSave marker, ISet<string> openZones, ISet<string> upcomingZones, ISet<string> enabledZones)
-        {
-            switch (marker.Kind)
-            {
-                case GpsMarkerKind.Open:
-                    return openZones.Contains(marker.Zone);
-                case GpsMarkerKind.Upcoming:
-                    return upcomingZones.Contains(marker.Zone);
-                default:
-                    return enabledZones.Contains(marker.Zone);
-            }
-        }
+        /// <summary>True once the first warning for a slot starting this many minutes from now has gone out.</summary>
+        public static bool Warned(double minutesUntilStart, IEnumerable<int> warningMinutes) =>
+            minutesUntilStart > 0 && warningMinutes != null && warningMinutes.Any(w => w > 0 && minutesUntilStart <= w);
     }
 }

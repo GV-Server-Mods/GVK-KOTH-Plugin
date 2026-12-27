@@ -73,11 +73,6 @@ namespace GVK.Koth.Tests
             });
             state.ForcedOn.Add("KharToba");
             state.ForcedOff.Add("Scraptown");
-            state.GpsMarkers.Add(new GpsMarkerSave
-            {
-                Name = "KOTH KharToba", Description = "King of the Hill: open", X = 1.5, Y = -2, Z = 3,
-                Color = 0xFF1F80FF, ExpiresUtc = Now.AddMinutes(40), WithinMeters = 15000
-            });
 
             Start().Write(KothFileStore.StateFile, KothFileStore.Serialize(state));
             var loaded = Start().Read<KothState>(KothFileStore.StateFile);
@@ -102,13 +97,6 @@ namespace GVK.Koth.Tests
             Assert.True(npc.AnnouncedOpen);
             Assert.Equal(Now, npc.FirstSeenUtc.ToUniversalTime());
             Assert.Equal(Now.AddMinutes(5), npc.LastSeenUtc.ToUniversalTime());
-
-            // GPS markers keep their real end time across a restart, so they can be sent again on join.
-            var marker = loaded.GpsMarkers.Single();
-            Assert.Equal("KOTH KharToba", marker.Name);
-            Assert.Equal(0xFF1F80FFu, marker.Color);
-            Assert.Equal(15000, marker.WithinMeters);
-            Assert.Equal(Now.AddMinutes(40), marker.ExpiresUtc.ToUniversalTime());
 
             Assert.Equal(new[] { "KharToba" }, loaded.ForcedOn);
             Assert.Equal(new[] { "Scraptown" }, loaded.ForcedOff);

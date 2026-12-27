@@ -96,61 +96,6 @@ namespace GVK.Koth.Tests
             Assert.Equal(NpcClose.Quiet, ZoneLifecycle.OnNpcClose(ended: true, endedEarly: true));
         }
 
-        private static readonly ZoneProfile SlotNpc = new ZoneProfile { Name = "FlyingKOTH", Attach = ZoneAttach.NpcTag, Activation = ZoneActivation.Slot };
-        private static readonly ZoneProfile LifetimeNpc = new ZoneProfile { Name = "Wreck", Attach = ZoneAttach.NpcTag, Activation = ZoneActivation.Lifetime };
-
-        [Fact]
-        public void Concealed_flying_KOTH_stays_open_only_while_its_slot_runs()
-        {
-            Assert.True(ZoneLifecycle.NpcStillOpen(SlotNpc, false, false, false, slotRunningPickedIt: true, withinLifetime: true));
-            Assert.False(ZoneLifecycle.NpcStillOpen(SlotNpc, false, false, false, slotRunningPickedIt: false, withinLifetime: true));
-        }
-
-        [Fact]
-        public void Concealed_lifetime_zone_stays_open_only_within_its_lifetime()
-        {
-            Assert.True(ZoneLifecycle.NpcStillOpen(LifetimeNpc, false, false, false, false, withinLifetime: true));
-            Assert.False(ZoneLifecycle.NpcStillOpen(LifetimeNpc, false, false, false, false, withinLifetime: false));
-        }
-
-        [Fact]
-        public void Stopped_started_ended_disabled_or_removed_npc_zones()
-        {
-            Assert.True(ZoneLifecycle.NpcStillOpen(SlotNpc, forcedOn: true, forcedOff: false, ended: false, false, false));
-            Assert.False(ZoneLifecycle.NpcStillOpen(SlotNpc, forcedOn: true, forcedOff: true, ended: false, true, true));
-            Assert.False(ZoneLifecycle.NpcStillOpen(SlotNpc, false, false, ended: true, true, true));
-            Assert.False(ZoneLifecycle.NpcStillOpen(new ZoneProfile { Name = "FlyingKOTH", Enabled = false }, true, false, false, true, true));
-            Assert.False(ZoneLifecycle.NpcStillOpen(null, true, false, false, true, true));
-        }
-
-        private static readonly HashSet<string> None = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        private static HashSet<string> Set(params string[] names) => new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
-
-        private static GpsMarkerSave Marker(GpsMarkerKind kind, string zone) => new GpsMarkerSave { Kind = kind, Zone = zone };
-
-        [Fact]
-        public void Open_marker_goes_when_its_zone_is_no_longer_open()
-        {
-            Assert.True(ZoneLifecycle.KeepMarker(Marker(GpsMarkerKind.Open, "KharToba"), Set("kharToba"), None, Set("KharToba")));
-            // Disabled, removed or renamed by a reload, or its slot ended while the server was down.
-            Assert.False(ZoneLifecycle.KeepMarker(Marker(GpsMarkerKind.Open, "KharToba"), None, None, Set("KharToba")));
-        }
-
-        [Fact]
-        public void Opens_at_marker_goes_once_its_slot_starts_or_is_stopped()
-        {
-            Assert.True(ZoneLifecycle.KeepMarker(Marker(GpsMarkerKind.Upcoming, "FlyingKOTH"), None, Set("FlyingKOTH"), Set("FlyingKOTH")));
-            Assert.False(ZoneLifecycle.KeepMarker(Marker(GpsMarkerKind.Upcoming, "FlyingKOTH"), None, None, Set("FlyingKOTH")));
-        }
-
-        [Fact]
-        public void Loot_marker_stays_after_close_but_goes_with_a_disabled_or_renamed_zone()
-        {
-            Assert.True(ZoneLifecycle.KeepMarker(Marker(GpsMarkerKind.Loot, "KharToba"), None, None, Set("KharToba")));
-            Assert.False(ZoneLifecycle.KeepMarker(Marker(GpsMarkerKind.Loot, "KharToba"), None, None, Set("Khar Toba")));
-        }
-
         [Fact]
         public void Slot_picked_zone_marker_lasts_to_the_slot_end_not_3_hours()
         {
@@ -171,53 +116,44 @@ namespace GVK.Koth.Tests
         }
     }
 
-    public class GpsMarkerBookTests
+    public class MarkerTextTests
     {
-        private static readonly DateTime Now = new DateTime(2026, 12, 26, 19, 0, 0, DateTimeKind.Utc);
-
         [Fact]
-        public void Same_name_replaces_and_closed_zone_is_removed()
+        public void Open_and_opens_at_markers_are_the_plugins_for_any_zone()
         {
-            var store = new List<GpsMarkerSave>();
-            var book = new GpsMarkerBook(store);
-            book.Put(new GpsMarkerSave { Name = "KOTH KharToba", Description = "opens 19:00", ExpiresUtc = Now.AddHours(1) });
-            book.Put(new GpsMarkerSave { Name = "KOTH KharToba", Description = "open", ExpiresUtc = Now.AddHours(2) });
-
-            var active = book.Active(Now);
-            Assert.Single(active);
-            Assert.Equal("open", active[0].Description);
-            Assert.Single(store);
-
-            book.Remove("KOTH KharToba");
-            Assert.Empty(book.Active(Now));
+            Assert.True(MarkerText.IsZoneMarker("KOTH KharToba", MarkerText.OpenDescription));
+            Assert.True(MarkerText.IsZoneMarker("KOTH Renamed Zone", MarkerText.UpcomingDescription(new DateTime(2026, 12, 26, 19, 0, 0))));
         }
 
         [Fact]
-        public void Markers_whose_time_is_up_are_dropped()
+        public void Player_GPS_and_loot_markers_are_left_alone()
         {
-            var book = new GpsMarkerBook(new List<GpsMarkerSave>());
-            book.Put(new GpsMarkerSave { Name = "KOTH A Loot", ExpiresUtc = Now.AddMinutes(-1) });
-            book.Put(new GpsMarkerSave { Name = "KOTH B", ExpiresUtc = Now.AddMinutes(10) });
+            Assert.False(MarkerText.IsZoneMarker("KOTH base", "my notes"));
+            Assert.False(MarkerText.IsZoneMarker("Home", MarkerText.OpenDescription));
+            Assert.False(MarkerText.IsZoneMarker("KOTH KharToba Loot", "KOTH loot container"));
+            Assert.False(MarkerText.IsZoneMarker(null, null));
+        }
+    }
 
-            Assert.Equal(new[] { "KOTH B" }, book.Active(Now).Select(m => m.Name));
+    public class SlotWarningTests
+    {
+        private static readonly List<int> Warnings = new List<int> { 30, 10 };
+
+        [Fact]
+        public void Warned_from_the_first_warning_until_the_start()
+        {
+            Assert.False(ZoneLifecycle.Warned(45, Warnings));
+            Assert.True(ZoneLifecycle.Warned(30, Warnings));
+            Assert.True(ZoneLifecycle.Warned(0.5, Warnings));
         }
 
         [Fact]
-        public void Changes_are_reported_once_so_the_state_is_saved()
+        public void Not_warned_once_started_or_with_no_warnings()
         {
-            var book = new GpsMarkerBook(new List<GpsMarkerSave>());
-            Assert.False(book.TakeChanged());
-
-            book.Put(new GpsMarkerSave { Name = "KOTH A", ExpiresUtc = Now.AddMinutes(10) });
-            Assert.True(book.TakeChanged());
-            Assert.False(book.TakeChanged());
-
-            book.Remove("KOTH missing");
-            book.Active(Now);
-            Assert.False(book.TakeChanged());
-
-            book.Active(Now.AddMinutes(11));
-            Assert.True(book.TakeChanged());
+            Assert.False(ZoneLifecycle.Warned(0, Warnings));
+            Assert.False(ZoneLifecycle.Warned(5, new List<int>()));
+            Assert.False(ZoneLifecycle.Warned(5, new List<int> { 0, -10 }));
+            Assert.False(ZoneLifecycle.Warned(5, null));
         }
     }
 
