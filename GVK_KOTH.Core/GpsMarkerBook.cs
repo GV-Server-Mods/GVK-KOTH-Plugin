@@ -4,10 +4,28 @@ using System.Linq;
 
 namespace GVK.Koth.Core
 {
+    public enum GpsMarkerKind
+    {
+        /// <summary>"KOTH opens HH:mm UTC", before a slot starts.</summary>
+        Upcoming,
+
+        /// <summary>"King of the Hill: open".</summary>
+        Open,
+
+        /// <summary>A loot container.</summary>
+        Loot
+    }
+
     /// <summary>A KOTH GPS marker sent to every player, kept so it can be sent again with its real end time.</summary>
     public sealed class GpsMarkerSave
     {
         public string Name { get; set; } = "";
+
+        /// <summary>The zone profile the marker belongs to.</summary>
+        public string Zone { get; set; } = "";
+
+        public GpsMarkerKind Kind { get; set; }
+
         public string Description { get; set; } = "";
         public double X { get; set; }
         public double Y { get; set; }
@@ -29,10 +47,19 @@ namespace GVK.Koth.Core
     public sealed class GpsMarkerBook
     {
         private readonly List<GpsMarkerSave> _markers;
+        private bool _changed;
 
         public GpsMarkerBook(List<GpsMarkerSave> store)
         {
             _markers = store ?? new List<GpsMarkerSave>();
+        }
+
+        /// <summary>True when the book changed since the last call, so the state can be saved.</summary>
+        public bool TakeChanged()
+        {
+            bool changed = _changed;
+            _changed = false;
+            return changed;
         }
 
         /// <summary>Adds the marker, replacing one with the same name.</summary>
@@ -40,17 +67,20 @@ namespace GVK.Koth.Core
         {
             Remove(marker.Name);
             _markers.Add(marker);
+            _changed = true;
         }
 
         public void Remove(string name)
         {
-            _markers.RemoveAll(m => string.Equals(m.Name, name, StringComparison.Ordinal));
+            if (_markers.RemoveAll(m => string.Equals(m.Name, name, StringComparison.Ordinal)) > 0)
+                _changed = true;
         }
 
         /// <summary>Drops markers whose time is up and returns the rest.</summary>
         public List<GpsMarkerSave> Active(DateTime utcNow)
         {
-            _markers.RemoveAll(m => m.ExpiresUtc <= utcNow);
+            if (_markers.RemoveAll(m => m.ExpiresUtc <= utcNow) > 0)
+                _changed = true;
             return _markers.ToList();
         }
     }

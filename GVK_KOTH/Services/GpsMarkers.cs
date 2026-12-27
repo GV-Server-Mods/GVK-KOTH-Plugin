@@ -24,17 +24,29 @@ namespace GVK.Koth.Services
 
         private static readonly List<IMyPlayer> Players = new List<IMyPlayer>();
         private static readonly List<IMyGps> Existing = new List<IMyGps>();
-        private static readonly JoinWatcher Joins = new JoinWatcher(TimeSpan.FromSeconds(15));
+        private static JoinWatcher _joins = NewJoinWatcher();
         private static GpsMarkerBook _book = new GpsMarkerBook(null);
+        private static HashSet<string> _openZones = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         private static bool Enabled => Plugin.Instance?.Config?.AddGpsMarkers != false;
 
-        /// <summary>Keeps the markers for every player in this session's saved state.</summary>
-        public static void Attach(List<GpsMarkerSave> store) => _book = new GpsMarkerBook(store);
+        private static JoinWatcher NewJoinWatcher() => new JoinWatcher(TimeSpan.FromSeconds(15));
+
+        /// <summary>Keeps the markers for every player in this session's saved state; a new world starts a new join list.</summary>
+        public static void Attach(List<GpsMarkerSave> store)
+        {
+            _book = new GpsMarkerBook(store);
+            _joins = NewJoinWatcher();
+            _openZones = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        /// <summary>True when the saved markers changed since the last call.</summary>
+        public static bool TakeChanged() => _book.TakeChanged();
 
         /// <summary>Adds the marker for every online player, or only those within range of the position.</summary>
-        public static void AddForAll(string name, string description, Vector3D position, Color color, TimeSpan lifetime, double withinMeters = 0)
+        public static void AddForAll(GpsMarkerKind kind, string zone, string description, Vector3D position, Color color, TimeSpan lifetime, double withinMeters = 0)
         {
+            string name = kind == GpsMarkerKind.Loot ? LootName(zone) : ZoneName(zone);
             if (!Enabled)
                 return;
             if (lifetime <= TimeSpan.Zero)
@@ -45,7 +57,7 @@ namespace GVK.Koth.Services
 
             _book.Put(new GpsMarkerSave
             {
-                Name = name, Description = description, X = position.X, Y = position.Y, Z = position.Z,
+                Name = name, Zone = zone, Kind = kind, Description = description, X = position.X, Y = position.Y, Z = position.Z,
                 Color = color.PackedValue, ExpiresUtc = DateTime.UtcNow + lifetime, WithinMeters = withinMeters
             });
 
@@ -86,6 +98,21 @@ namespace GVK.Koth.Services
         }
 
         /// <summary>
+        /// Drops saved markers that no longer match their zone (stopped, disabled, removed or renamed, or a slot that
+        /// started without the zone opening) from the book and from online players.
+        /// </summary>
+        /// <param name="openZones">Zones open now, concealed NPC zones included; their markers are never cleaned on join.</param>
+        public static void Reconcile(Func<GpsMarkerSave, bool> keep, HashSet<string> openZones)
+        {
+            _openZones = openZones;
+            foreach (var marker in _book.Active(DateTime.UtcNow))
+            {
+                if (!keep(marker))
+                    RemoveForAll(marker.Name);
+            }
+        }
+
+        /// <summary>
         /// Sends the markers for every player again to players who came online, with the time they have left:
         /// the game reloads saved GPS with its 180 s default.
         /// </summary>
@@ -96,14 +123,15 @@ namespace GVK.Koth.Services
 
             Players.Clear();
             MyAPIGateway.Players.GetPlayers(Players);
-            var due = Joins.Due(Players.Where(p => p != null && !p.IsBot).Select(p => p.IdentityId), utcNow);
+            var due = _joins.Due(Players.Where(p => p != null && !p.IsBot).Select(p => p.IdentityId), utcNow);
             if (due.Count > 0)
             {
                 var markers = _book.Active(utcNow);
                 var live = new HashSet<string>(markers.Select(m => m.Name), StringComparer.Ordinal);
+                // An open zone's marker may come from !koth list (always-on zones are never in the book): keep it.
                 var stale = new HashSet<string>(
                     (Plugin.Instance?.Config?.Zones ?? Enumerable.Empty<Core.Config.ZoneProfile>())
-                        .SelectMany(z => new[] { ZoneName(z.Name), LootName(z.Name) })
+                        .SelectMany(z => _openZones.Contains(z.Name) ? new[] { LootName(z.Name) } : new[] { ZoneName(z.Name), LootName(z.Name) })
                         .Where(n => !live.Contains(n)),
                     StringComparer.Ordinal);
                 foreach (var player in Players)
