@@ -8,6 +8,7 @@ namespace GVK.Koth.Core
     public static class MarkerText
     {
         public const string OpenDescription = "King of the Hill: open";
+        public const string LootDescription = "KOTH loot container";
         private const string UpcomingPrefix = "KOTH opens ";
 
         public static string ZoneName(string zone) => "KOTH " + zone;
@@ -18,6 +19,10 @@ namespace GVK.Koth.Core
         public static bool IsZoneMarker(string name, string description) =>
             name != null && name.StartsWith("KOTH ", StringComparison.Ordinal) && description != null
             && (description == OpenDescription || description.StartsWith(UpcomingPrefix, StringComparison.Ordinal));
+
+        /// <summary>Any marker this plugin made (zone or loot); a player's own GPS with the same name is never one.</summary>
+        public static bool IsPluginMarker(string name, string description) =>
+            IsZoneMarker(name, description) || (name != null && name.StartsWith("KOTH ", StringComparison.Ordinal) && description == LootDescription);
     }
 
     /// <summary>

@@ -44,6 +44,9 @@ namespace GVK.Koth.Zones
 
         private double _secondsSinceSave;
 
+        // Set by a reload or !koth stop: online players' markers are brought in line with the zones on the next check.
+        private bool _refreshMarkers;
+
         // Profiles open at the last check, and profiles whose sandbox boolean has been written at least once.
         private readonly HashSet<string> _activeProfiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _publishedProfiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -111,6 +114,7 @@ namespace GVK.Koth.Zones
 
             _npc.Rebuild();
             _emptyPoolsReported.Clear();
+            _refreshMarkers = true;
         }
 
         public void Tick(double dt)
@@ -152,7 +156,13 @@ namespace GVK.Koth.Zones
             PublishActiveProfiles(zones);
             _plugin.Sync?.Tick(this, dt, now);
 
-            foreach (long identityId in GpsMarkers.JoinedPlayers(now))
+            var players = GpsMarkers.JoinedPlayers(now);
+            if (_refreshMarkers)
+            {
+                _refreshMarkers = false;
+                players = GpsMarkers.OnlinePlayers();
+            }
+            foreach (long identityId in players)
                 ResendMarkers(identityId, zones, now);
             CheckWeeklyRollup(now);
 
@@ -195,12 +205,12 @@ namespace GVK.Koth.Zones
                     continue;
                 var pick = _data.State.SlotPicks.FirstOrDefault(p => NameIs(p.Slot, slot.Name) && p.StartUtc == start);
                 var profile = Profile(pick?.Zone);
-                if (MayWarn(profile))
+                if (MayOpen(profile))
                     yield return (profile, start);
             }
         }
 
-        private bool MayWarn(ZoneProfile profile) => profile != null && profile.Enabled && !_forcedOff.Contains(profile.Name);
+        private bool MayOpen(ZoneProfile profile) => profile != null && profile.Enabled && !_forcedOff.Contains(profile.Name);
 
         private static bool NameIs(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
@@ -365,7 +375,7 @@ namespace GVK.Koth.Zones
             {
                 string drops = delivered == 1 ? "Loot has" : $"{delivered} loot drops have";
                 _announce.Chat($"{drops} dropped at {zone.Name}! Loot GPS added for players nearby.");
-                GpsMarkers.AddForAll(GpsMarkers.LootName(zone.Name), "KOTH loot container", container.GetPosition(),
+                GpsMarkers.AddForAll(GpsMarkers.LootName(zone.Name), MarkerText.LootDescription, container.GetPosition(),
                     GpsMarkers.LootColor, LootGpsLifetime, LootGpsRange);
                 SaveState();
             }
@@ -439,8 +449,9 @@ namespace GVK.Koth.Zones
         /// <summary>Spawns a picked zone's SpawnGroup (Flying KOTH) once per slot occurrence.</summary>
         private void SpawnIfNeeded(SlotConfig slot, DateTime start, string zoneName)
         {
+            // A zone stopped or disabled after it was picked doesn't spawn: no ship, so no rules around it either.
             var profile = Profile(zoneName);
-            if (profile == null || string.IsNullOrWhiteSpace(profile.SpawnGroup))
+            if (!MayOpen(profile) || string.IsNullOrWhiteSpace(profile.SpawnGroup))
                 return;
 
             var pick = _data.State.SlotPicks.FirstOrDefault(p =>
@@ -498,7 +509,7 @@ namespace GVK.Koth.Zones
 
                 // A stopped or disabled zone won't open; an open one keeps its open marker.
                 var profile = Profile(GetOrPick(slot, nextStart));
-                if (!MayWarn(profile) || Zones.Any(z => z.Active && NameIs(z.Name, profile.Name)))
+                if (!MayOpen(profile) || Zones.Any(z => z.Active && NameIs(z.Name, profile.Name)))
                     continue;
 
                 _announce.Chat($"KOTH {profile.Name} opens in {warning} minutes ({nextStart:HH:mm} UTC). GPS added.");
@@ -650,6 +661,7 @@ namespace GVK.Koth.Zones
             _forcedOn.Remove(name);
             _forcedOff.Add(name);
             SaveForced();
+            _refreshMarkers = true;
         }
 
         public void ClearForce(string name)

@@ -133,6 +133,16 @@ namespace GVK.Koth.Tests
             Assert.False(MarkerText.IsZoneMarker("KOTH KharToba Loot", "KOTH loot container"));
             Assert.False(MarkerText.IsZoneMarker(null, null));
         }
+
+        [Fact]
+        public void Removing_a_marker_never_touches_a_players_GPS_with_the_same_name()
+        {
+            Assert.True(MarkerText.IsPluginMarker("KOTH Kalash", MarkerText.OpenDescription));
+            Assert.True(MarkerText.IsPluginMarker("KOTH Kalash Loot", MarkerText.LootDescription));
+            Assert.False(MarkerText.IsPluginMarker("KOTH Kalash", ""));
+            Assert.False(MarkerText.IsPluginMarker("KOTH Kalash", "rover staging"));
+            Assert.False(MarkerText.IsPluginMarker("Kalash", MarkerText.LootDescription));
+        }
     }
 
     public class SlotWarningTests

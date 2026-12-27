@@ -45,6 +45,15 @@ namespace GVK.Koth.Services
             return Enabled ? due : new List<long>();
         }
 
+        public static List<long> OnlinePlayers()
+        {
+            Players.Clear();
+            MyAPIGateway.Players.GetPlayers(Players);
+            var online = Enabled ? Players.Where(p => p != null && !p.IsBot && p.IdentityId != 0).Select(p => p.IdentityId).ToList() : new List<long>();
+            Players.Clear();
+            return online;
+        }
+
         /// <summary>Adds the marker for every online player, or only those within range of the position.</summary>
         public static void AddForAll(string name, string description, Vector3D position, Color color, TimeSpan lifetime, double withinMeters = 0)
         {
@@ -137,7 +146,7 @@ namespace GVK.Koth.Services
             MyAPIGateway.Session.GPS.GetGpsList(identityId, Existing);
             foreach (var gps in Existing)
             {
-                if (string.Equals(gps.Name, name, StringComparison.Ordinal))
+                if (string.Equals(gps.Name, name, StringComparison.Ordinal) && MarkerText.IsPluginMarker(gps.Name, gps.Description))
                     MyAPIGateway.Session.GPS.RemoveGps(identityId, gps.Hash);
             }
             Existing.Clear();
