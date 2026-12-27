@@ -40,8 +40,12 @@ namespace GVK.Koth.Zones
         private readonly Dictionary<string, DateTime> _runningSlots = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _warningsSent = new HashSet<string>();
         private readonly HashSet<string> _spawnFailuresReported = new HashSet<string>();
+        private readonly HashSet<string> _emptyPoolsReported = new HashSet<string>();
 
         private double _secondsSinceSave;
+
+        // Set by a reload or !koth stop: online players' markers are brought in line with the zones on the next check.
+        private bool _refreshMarkers;
 
         // Profiles open at the last check, and profiles whose sandbox boolean has been written at least once.
         private readonly HashSet<string> _activeProfiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -54,6 +58,7 @@ namespace GVK.Koth.Zones
             _announce = announce;
             _npc = new NpcZoneTracker(plugin, data);
             _rules = new RuleEnforcer(announce);
+            GpsMarkers.ResetJoins();
 
             // Admin overrides survive restarts until !koth auto
             _forcedOn.UnionWith(data.State.ForcedOn);
@@ -88,7 +93,18 @@ namespace GVK.Koth.Zones
         }
 
         /// <summary>Switches the KOTH rules off while the plugin's master switch is off.</summary>
-        public void SuspendRules() => _rules.Stop();
+        public void SuspendRules()
+        {
+            _rules.Stop();
+            // Switched off by a reload: online players lose their open and "opens at" markers.
+            if (_refreshMarkers)
+            {
+                _refreshMarkers = false;
+                var none = MarkerText.KeptZoneMarkers(false, Enumerable.Empty<string>());
+                foreach (long identityId in GpsMarkers.OnlinePlayers())
+                    GpsMarkers.RemoveZoneMarkersExcept(identityId, none);
+            }
+        }
 
         /// <summary>Builds the zones from the config, keeping saved bars and loot queues.</summary>
         public void Rebuild()
@@ -108,6 +124,8 @@ namespace GVK.Koth.Zones
             }
 
             _npc.Rebuild();
+            _emptyPoolsReported.Clear();
+            _refreshMarkers = true;
         }
 
         public void Tick(double dt)
@@ -129,11 +147,18 @@ namespace GVK.Koth.Zones
                     if (profile.Activation != ZoneActivation.AlwaysOn && profile.Mode != ZoneMode.RulesOnly)
                         AnnounceStartOrEnd(zone);
                 }
+                else if (!active && zone.IsNpc && zone.Npc.AnnouncedOpen)
+                {
+                    // Announced in an opening that ended while the server was down, or before a reload switched it off.
+                    zone.Npc.AnnouncedOpen = false;
+                    GpsMarkers.RemoveForAll(GpsMarkers.ZoneName(zone.Name));
+                }
 
                 if (zone.Active && profile.Mode != ZoneMode.RulesOnly)
                     RunCapture(zone, dt);
 
-                DeliverQueuedLoot(zone, dt);
+                if (!(zone.IsNpc && zone.GridGone))
+                    DeliverQueuedLoot(zone, dt);
             }
 
             var zones = Zones.ToList();
@@ -142,12 +167,62 @@ namespace GVK.Koth.Zones
             PublishActiveProfiles(zones);
             _plugin.Sync?.Tick(this, dt, now);
 
+            var players = GpsMarkers.JoinedPlayers(now);
+            if (_refreshMarkers)
+            {
+                _refreshMarkers = false;
+                players = GpsMarkers.OnlinePlayers();
+            }
+            foreach (long identityId in players)
+                ResendMarkers(identityId, zones, now);
             CheckWeeklyRollup(now);
 
             _secondsSinceSave += dt;
             if (_secondsSinceSave >= StateSaveSeconds)
                 SaveState();
         }
+
+        /// <summary>
+        /// A player who came online gets the markers for the zones' state now: open zones, and zones warned for a
+        /// slot that hasn't started. Always-on zones are marked only by !koth list, so they are re-sent only to a
+        /// player who already had one. Nothing about markers is saved.
+        /// </summary>
+        private void ResendMarkers(long identityId, List<ZoneRuntime> zones, DateTime now)
+        {
+            var open = zones.Where(z => z.Active && z.Profile.Mode != ZoneMode.RulesOnly).ToList();
+            var warned = WarnedZones(now).Where(w => !open.Any(z => NameIs(z.Name, w.Profile.Name))).ToList();
+            var current = MarkerText.KeptZoneMarkers(GpsMarkers.Enabled, open.Select(z => z.Name).Concat(warned.Select(w => w.Profile.Name)));
+            var had = GpsMarkers.RemoveZoneMarkersExcept(identityId, current);
+
+            foreach (var zone in open)
+            {
+                string name = GpsMarkers.ZoneName(zone.Name);
+                if (zone.Profile.Activation != ZoneActivation.AlwaysOn || had.Contains(name))
+                    GpsMarkers.Add(identityId, name, MarkerText.OpenDescription, zone.Center, GpsMarkers.OpenColor, OpenGpsLifetime(zone, now), playSound: false);
+            }
+            foreach (var (profile, start) in warned)
+                GpsMarkers.Add(identityId, GpsMarkers.ZoneName(profile.Name), MarkerText.UpcomingDescription(start), ProfilePosition(profile),
+                    GpsMarkers.UpcomingColor, start - now, playSound: false);
+        }
+
+        /// <summary>Zones already warned for an enabled slot that hasn't started, with its start time.</summary>
+        private IEnumerable<(ZoneProfile Profile, DateTime StartUtc)> WarnedZones(DateTime now)
+        {
+            foreach (var slot in Config.Slots.Where(s => s.Enabled && !_runningSlots.ContainsKey(s.Name)))
+            {
+                var start = WeeklySchedule.NextStart(slot.Start, now);
+                if (!ZoneLifecycle.Warned((start - now).TotalMinutes, Config.SlotWarningMinutes))
+                    continue;
+                var pick = _data.State.SlotPicks.FirstOrDefault(p => NameIs(p.Slot, slot.Name) && p.StartUtc == start);
+                var profile = Profile(pick?.Zone);
+                if (MayOpen(profile))
+                    yield return (profile, start);
+            }
+        }
+
+        private bool MayOpen(ZoneProfile profile) => ZoneLifecycle.MayOpen(profile, profile != null && _forcedOff.Contains(profile.Name));
+
+        private static bool NameIs(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
         /// <summary>True while any zone with this profile name is open.</summary>
         public bool IsProfileActive(string name) => name != null && _activeProfiles.Contains(name);
@@ -310,7 +385,7 @@ namespace GVK.Koth.Zones
             {
                 string drops = delivered == 1 ? "Loot has" : $"{delivered} loot drops have";
                 _announce.Chat($"{drops} dropped at {zone.Name}! Loot GPS added for players nearby.");
-                GpsMarkers.AddForAll(GpsMarkers.LootName(zone.Name), "KOTH loot container", container.GetPosition(),
+                GpsMarkers.AddForAll(GpsMarkers.LootName(zone.Name), MarkerText.LootDescription, container.GetPosition(),
                     GpsMarkers.LootColor, LootGpsLifetime, LootGpsRange);
                 SaveState();
             }
@@ -326,7 +401,11 @@ namespace GVK.Koth.Zones
             foreach (var slot in Config.Slots)
             {
                 if (!slot.Enabled || slot.Pool == null || slot.Pool.Count == 0 || slot.DurationMinutes <= 0)
+                {
+                    // Switched off by a reload while running: it no longer holds its zone open or sets marker lifetimes.
+                    _runningSlots.Remove(slot.Name);
                     continue;
+                }
 
                 if (WeeklySchedule.IsActive(slot.Start, slot.DurationMinutes, now, out var start))
                 {
@@ -373,15 +452,17 @@ namespace GVK.Koth.Zones
             if (next.Slot == null)
                 return null;
 
+            // A stopped or disabled pick won't open, so it isn't shown as next.
             var profile = Profile(GetOrPick(next.Slot, next.Start));
-            return profile == null ? ((ZoneProfile, DateTime)?)null : (profile, next.Start);
+            return MayOpen(profile) ? (profile, next.Start) : ((ZoneProfile, DateTime)?)null;
         }
 
         /// <summary>Spawns a picked zone's SpawnGroup (Flying KOTH) once per slot occurrence.</summary>
         private void SpawnIfNeeded(SlotConfig slot, DateTime start, string zoneName)
         {
+            // A zone stopped or disabled after it was picked doesn't spawn: no ship, so no rules around it either.
             var profile = Profile(zoneName);
-            if (profile == null || string.IsNullOrWhiteSpace(profile.SpawnGroup))
+            if (!MayOpen(profile) || string.IsNullOrWhiteSpace(profile.SpawnGroup))
                 return;
 
             var pick = _data.State.SlotPicks.FirstOrDefault(p =>
@@ -410,10 +491,12 @@ namespace GVK.Koth.Zones
             if (pick != null)
                 return pick.Zone;
 
-            var pool = slot.Pool.Where(name => Find(name)?.Profile.Enabled == true).ToList();
+            var pool = SlotPool.Eligible(slot.Pool, Config.Zones);
             if (pool.Count == 0)
             {
-                _plugin.Alerts.Send($"Slot '{slot.Name}' has no enabled zones to pick from.");
+                // Called every check while the slot runs or warns: alert once per slot occurrence.
+                if (_emptyPoolsReported.Add($"{slot.Name}|{start:o}"))
+                    _plugin.Alerts.Send($"Slot '{slot.Name}' has no enabled zones to pick from.");
                 return null;
             }
 
@@ -435,14 +518,15 @@ namespace GVK.Koth.Zones
                 if (!_warningsSent.Add(key))
                     continue;
 
+                // A stopped or disabled zone won't open; an open one keeps its open marker.
                 var profile = Profile(GetOrPick(slot, nextStart));
-                if (profile == null)
+                if (!MayOpen(profile) || Zones.Any(z => z.Active && NameIs(z.Name, profile.Name)))
                     continue;
 
                 _announce.Chat($"KOTH {profile.Name} opens in {warning} minutes ({nextStart:HH:mm} UTC). GPS added.");
-                var closes = nextStart.AddMinutes(slot.DurationMinutes);
-                GpsMarkers.AddForAll(GpsMarkers.ZoneName(profile.Name), $"KOTH opens {nextStart:HH:mm} UTC", ProfilePosition(profile),
-                    GpsMarkers.UpcomingColor, closes - DateTime.UtcNow);
+                // Lasts until the start: the open marker replaces it then, and a zone that doesn't open leaves none.
+                GpsMarkers.AddForAll(GpsMarkers.ZoneName(profile.Name), MarkerText.UpcomingDescription(nextStart), ProfilePosition(profile),
+                    GpsMarkers.UpcomingColor, nextStart - DateTime.UtcNow);
                 string ping = string.IsNullOrWhiteSpace(Config.DiscordSlotWarningPing) ? "" : Config.DiscordSlotWarningPing + " ";
                 _announce.Discord(ping + $"KOTH {profile.Name} opens in {warning} minutes ({nextStart:HH:mm} UTC).");
             }
@@ -457,27 +541,15 @@ namespace GVK.Koth.Zones
             }
 
             if (zone.Active)
-            {
-                var slot = Config.Slots.FirstOrDefault(s => _runningSlots.ContainsKey(s.Name)
-                    && string.Equals(GetOrPick(s, _runningSlots[s.Name]), zone.Name, StringComparison.OrdinalIgnoreCase));
-                string until = slot != null ? $" until {_runningSlots[slot.Name].AddMinutes(slot.DurationMinutes):HH:mm} UTC" : "";
-                _announce.Chat($"KOTH {zone.Name} is open{until}! GPS added.");
-                _announce.Discord($"KOTH {zone.Name} is open{until}.");
-                var lifetime = slot != null
-                    ? _runningSlots[slot.Name].AddMinutes(slot.DurationMinutes) - DateTime.UtcNow
-                    : DefaultOpenGpsLifetime;
-                GpsMarkers.AddForAll(GpsMarkers.ZoneName(zone.Name), "King of the Hill: open", zone.Center, GpsMarkers.OpenColor, lifetime);
-            }
+                AnnounceOpen(zone);
             else
-            {
-                _announce.Both($"KOTH {zone.Name} has closed.");
-                GpsMarkers.RemoveForAll(GpsMarkers.ZoneName(zone.Name));
-            }
+                AnnounceClosed(zone);
         }
 
         /// <summary>
-        /// NPC zones announce "open" once per grid (not again when revealed from concealment), and "closed" only
-        /// when their lifetime runs out. A grid that despawns or is concealed closes quietly.
+        /// NPC zones announce "open" once per grid and opening (not again when revealed from concealment), and
+        /// "closed" when their lifetime runs out, their slot ends, an admin stops them or the grid is deleted or
+        /// despawned. Concealment leaves the grid in the world, so a concealed zone stays open.
         /// </summary>
         private void AnnounceNpcStartOrEnd(ZoneRuntime zone)
         {
@@ -487,25 +559,66 @@ namespace GVK.Koth.Zones
                 if (npc.AnnouncedOpen)
                     return;
                 npc.AnnouncedOpen = true;
+                AnnounceOpen(zone);
+                return;
+            }
 
-                string until = "";
-                if (zone.Profile.Activation == ZoneActivation.Lifetime && zone.Profile.LifetimeMinutes > 0)
-                {
-                    int left = (int)Math.Ceiling((npc.FirstSeenUtc.AddMinutes(zone.Profile.LifetimeMinutes) - DateTime.UtcNow).TotalMinutes);
-                    until = $" for {left} minutes";
-                }
-                _announce.Chat($"KOTH {zone.Name} is open{until}! GPS added.");
-                _announce.Discord($"KOTH {zone.Name} is open{until}.");
-                var lifetime = zone.Profile.Activation == ZoneActivation.Lifetime && zone.Profile.LifetimeMinutes > 0
-                    ? npc.FirstSeenUtc.AddMinutes(zone.Profile.LifetimeMinutes) - DateTime.UtcNow
-                    : DefaultOpenGpsLifetime;
-                GpsMarkers.AddForAll(GpsMarkers.ZoneName(zone.Name), "King of the Hill: open", zone.Center, GpsMarkers.OpenColor, lifetime);
-            }
-            else if (npc.Ended && !zone.EndedEarly)
+            switch (ZoneLifecycle.OnNpcClose(npc.Ended, zone.EndedEarly))
             {
-                _announce.Both($"KOTH {zone.Name} has closed.");
-                GpsMarkers.RemoveForAll(GpsMarkers.ZoneName(zone.Name));
+                case NpcClose.Closed:
+                    AnnounceClosed(zone);
+                    break;
+                case NpcClose.ClosedCanReopen:
+                    AnnounceClosed(zone);
+                    npc.AnnouncedOpen = false;
+                    break;
             }
+        }
+
+        private void AnnounceOpen(ZoneRuntime zone)
+        {
+            var now = DateTime.UtcNow;
+            var slotEnd = SlotEndFor(zone.Name);
+            var lifetimeEnd = LifetimeEndFor(zone);
+            string until = slotEnd.HasValue ? $" until {slotEnd.Value:HH:mm} UTC"
+                : lifetimeEnd.HasValue ? $" for {(int)Math.Ceiling((lifetimeEnd.Value - now).TotalMinutes)} minutes"
+                : "";
+            _announce.Chat($"KOTH {zone.Name} is open{until}! GPS added.");
+            _announce.Discord($"KOTH {zone.Name} is open{until}.");
+            GpsMarkers.AddForAll(GpsMarkers.ZoneName(zone.Name), MarkerText.OpenDescription, zone.Center, GpsMarkers.OpenColor, OpenGpsLifetime(zone, now));
+        }
+
+        private void AnnounceClosed(ZoneRuntime zone)
+        {
+            _announce.Both($"KOTH {zone.Name} has closed.");
+            GpsMarkers.RemoveForAll(GpsMarkers.ZoneName(zone.Name));
+        }
+
+        /// <summary>How long an open zone's marker lasts: to its slot's end, its lifetime's end, or 3 hours.</summary>
+        public TimeSpan OpenGpsLifetime(ZoneRuntime zone, DateTime now) =>
+            ZoneLifecycle.OpenGpsLifetime(SlotEndFor(zone.Name), LifetimeEndFor(zone), now, DefaultOpenGpsLifetime);
+
+        /// <summary>End of the running slot occurrence that picked this zone, if any.</summary>
+        private DateTime? SlotEndFor(string zoneName)
+        {
+            foreach (var slot in Config.Slots)
+            {
+                if (!_runningSlots.TryGetValue(slot.Name, out var start))
+                    continue;
+                var pick = _data.State.SlotPicks.FirstOrDefault(p =>
+                    string.Equals(p.Slot, slot.Name, StringComparison.OrdinalIgnoreCase) && p.StartUtc == start);
+                if (pick != null && string.Equals(pick.Zone, zoneName, StringComparison.OrdinalIgnoreCase))
+                    return start.AddMinutes(slot.DurationMinutes);
+            }
+            return null;
+        }
+
+        private static DateTime? LifetimeEndFor(ZoneRuntime zone)
+        {
+            var profile = zone.Profile;
+            if (!zone.IsNpc || profile.Activation != ZoneActivation.Lifetime || profile.LifetimeMinutes <= 0)
+                return null;
+            return zone.Npc.FirstSeenUtc.AddMinutes(profile.LifetimeMinutes);
         }
 
         // --- Weekly roll-up --------------------------------------------------------------------------------------
@@ -559,6 +672,7 @@ namespace GVK.Koth.Zones
             _forcedOn.Remove(name);
             _forcedOff.Add(name);
             SaveForced();
+            _refreshMarkers = true;
         }
 
         public void ClearForce(string name)

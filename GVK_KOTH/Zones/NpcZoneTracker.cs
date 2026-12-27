@@ -106,9 +106,9 @@ namespace GVK.Koth.Zones
             foreach (var gridId in _zones.Keys.ToList())
             {
                 var zone = _zones[gridId];
-                if (zone.GridGone || zone.Npc.Ended)
+                if ((zone.GridGone || zone.Npc.Ended) && !zone.Active)
                 {
-                    // Despawned or concealed: drop it quietly. A revealed grid is found again with its lifetime.
+                    // Closed by the last check (a gone grid announces closed there). A revealed grid is found again with its lifetime.
                     zone.StoreState();
                     _zones.Remove(gridId);
                 }
