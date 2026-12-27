@@ -55,6 +55,7 @@ namespace GVK.Koth.Zones
             _announce = announce;
             _npc = new NpcZoneTracker(plugin, data);
             _rules = new RuleEnforcer(announce);
+            GpsMarkers.Attach(data.State.GpsMarkers);
 
             // Admin overrides survive restarts until !koth auto
             _forcedOn.UnionWith(data.State.ForcedOn);
@@ -109,6 +110,7 @@ namespace GVK.Koth.Zones
             }
 
             _npc.Rebuild();
+            _emptyPoolsReported.Clear();
         }
 
         public void Tick(double dt)
@@ -143,6 +145,7 @@ namespace GVK.Koth.Zones
             PublishActiveProfiles(zones);
             _plugin.Sync?.Tick(this, dt, now);
 
+            GpsMarkers.Tick(now);
             CheckWeeklyRollup(now);
 
             _secondsSinceSave += dt;
@@ -460,27 +463,15 @@ namespace GVK.Koth.Zones
             }
 
             if (zone.Active)
-            {
-                var slot = Config.Slots.FirstOrDefault(s => _runningSlots.ContainsKey(s.Name)
-                    && string.Equals(GetOrPick(s, _runningSlots[s.Name]), zone.Name, StringComparison.OrdinalIgnoreCase));
-                string until = slot != null ? $" until {_runningSlots[slot.Name].AddMinutes(slot.DurationMinutes):HH:mm} UTC" : "";
-                _announce.Chat($"KOTH {zone.Name} is open{until}! GPS added.");
-                _announce.Discord($"KOTH {zone.Name} is open{until}.");
-                var lifetime = slot != null
-                    ? _runningSlots[slot.Name].AddMinutes(slot.DurationMinutes) - DateTime.UtcNow
-                    : DefaultOpenGpsLifetime;
-                GpsMarkers.AddForAll(GpsMarkers.ZoneName(zone.Name), "King of the Hill: open", zone.Center, GpsMarkers.OpenColor, lifetime);
-            }
+                AnnounceOpen(zone);
             else
-            {
-                _announce.Both($"KOTH {zone.Name} has closed.");
-                GpsMarkers.RemoveForAll(GpsMarkers.ZoneName(zone.Name));
-            }
+                AnnounceClosed(zone);
         }
 
         /// <summary>
-        /// NPC zones announce "open" once per grid (not again when revealed from concealment), and "closed" only
-        /// when their lifetime runs out. A grid that despawns or is concealed closes quietly.
+        /// NPC zones announce "open" once per grid and opening (not again when revealed from concealment), and
+        /// "closed" when their lifetime runs out, their slot ends or an admin stops them. A grid that despawns or is
+        /// concealed closes quietly.
         /// </summary>
         private void AnnounceNpcStartOrEnd(ZoneRuntime zone)
         {
@@ -490,25 +481,66 @@ namespace GVK.Koth.Zones
                 if (npc.AnnouncedOpen)
                     return;
                 npc.AnnouncedOpen = true;
+                AnnounceOpen(zone);
+                return;
+            }
 
-                string until = "";
-                if (zone.Profile.Activation == ZoneActivation.Lifetime && zone.Profile.LifetimeMinutes > 0)
-                {
-                    int left = (int)Math.Ceiling((npc.FirstSeenUtc.AddMinutes(zone.Profile.LifetimeMinutes) - DateTime.UtcNow).TotalMinutes);
-                    until = $" for {left} minutes";
-                }
-                _announce.Chat($"KOTH {zone.Name} is open{until}! GPS added.");
-                _announce.Discord($"KOTH {zone.Name} is open{until}.");
-                var lifetime = zone.Profile.Activation == ZoneActivation.Lifetime && zone.Profile.LifetimeMinutes > 0
-                    ? npc.FirstSeenUtc.AddMinutes(zone.Profile.LifetimeMinutes) - DateTime.UtcNow
-                    : DefaultOpenGpsLifetime;
-                GpsMarkers.AddForAll(GpsMarkers.ZoneName(zone.Name), "King of the Hill: open", zone.Center, GpsMarkers.OpenColor, lifetime);
-            }
-            else if (npc.Ended && !zone.EndedEarly)
+            switch (ZoneLifecycle.OnNpcClose(npc.Ended, zone.EndedEarly, zone.GridGone))
             {
-                _announce.Both($"KOTH {zone.Name} has closed.");
-                GpsMarkers.RemoveForAll(GpsMarkers.ZoneName(zone.Name));
+                case NpcClose.Closed:
+                    AnnounceClosed(zone);
+                    break;
+                case NpcClose.ClosedCanReopen:
+                    AnnounceClosed(zone);
+                    npc.AnnouncedOpen = false;
+                    break;
             }
+        }
+
+        private void AnnounceOpen(ZoneRuntime zone)
+        {
+            var now = DateTime.UtcNow;
+            var slotEnd = SlotEndFor(zone.Name);
+            var lifetimeEnd = LifetimeEndFor(zone);
+            string until = slotEnd.HasValue ? $" until {slotEnd.Value:HH:mm} UTC"
+                : lifetimeEnd.HasValue ? $" for {(int)Math.Ceiling((lifetimeEnd.Value - now).TotalMinutes)} minutes"
+                : "";
+            _announce.Chat($"KOTH {zone.Name} is open{until}! GPS added.");
+            _announce.Discord($"KOTH {zone.Name} is open{until}.");
+            GpsMarkers.AddForAll(GpsMarkers.ZoneName(zone.Name), "King of the Hill: open", zone.Center, GpsMarkers.OpenColor, OpenGpsLifetime(zone, now));
+        }
+
+        private void AnnounceClosed(ZoneRuntime zone)
+        {
+            _announce.Both($"KOTH {zone.Name} has closed.");
+            GpsMarkers.RemoveForAll(GpsMarkers.ZoneName(zone.Name));
+        }
+
+        /// <summary>How long an open zone's marker lasts: to its slot's end, its lifetime's end, or 3 hours.</summary>
+        public TimeSpan OpenGpsLifetime(ZoneRuntime zone, DateTime now) =>
+            ZoneLifecycle.OpenGpsLifetime(SlotEndFor(zone.Name), LifetimeEndFor(zone), now, DefaultOpenGpsLifetime);
+
+        /// <summary>End of the running slot occurrence that picked this zone, if any.</summary>
+        private DateTime? SlotEndFor(string zoneName)
+        {
+            foreach (var slot in Config.Slots)
+            {
+                if (!_runningSlots.TryGetValue(slot.Name, out var start))
+                    continue;
+                var pick = _data.State.SlotPicks.FirstOrDefault(p =>
+                    string.Equals(p.Slot, slot.Name, StringComparison.OrdinalIgnoreCase) && p.StartUtc == start);
+                if (pick != null && string.Equals(pick.Zone, zoneName, StringComparison.OrdinalIgnoreCase))
+                    return start.AddMinutes(slot.DurationMinutes);
+            }
+            return null;
+        }
+
+        private static DateTime? LifetimeEndFor(ZoneRuntime zone)
+        {
+            var profile = zone.Profile;
+            if (!zone.IsNpc || profile.Activation != ZoneActivation.Lifetime || profile.LifetimeMinutes <= 0)
+                return null;
+            return zone.Npc.FirstSeenUtc.AddMinutes(profile.LifetimeMinutes);
         }
 
         // --- Weekly roll-up --------------------------------------------------------------------------------------

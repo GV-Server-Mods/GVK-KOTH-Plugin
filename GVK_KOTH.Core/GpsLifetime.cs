@@ -6,15 +6,18 @@ namespace GVK.Koth.Core
     public static class GpsLifetime
     {
         /// <summary>
-        /// Whole seconds, rounded up and at least 1: the game reads 0 as "use the default", which is 180 s
-        /// (MyGps.SetDiscardAt, DROP_NONFINAL_AFTER_SEC).
+        /// Whole seconds, rounded up; false when the time is already up, so no marker is sent. Never 0: the game
+        /// reads 0 as "use the default", which is 180 s (MyGps.SetDiscardAt, DROP_NONFINAL_AFTER_SEC).
         /// </summary>
-        public static int Seconds(TimeSpan lifetime)
+        public static bool TrySeconds(TimeSpan lifetime, out int seconds)
         {
-            double seconds = Math.Ceiling(lifetime.TotalSeconds);
-            if (seconds < 1)
-                return 1;
-            return seconds >= int.MaxValue ? int.MaxValue : (int)seconds;
+            seconds = 0;
+            if (lifetime <= TimeSpan.Zero)
+                return false;
+
+            double rounded = Math.Ceiling(lifetime.TotalSeconds);
+            seconds = rounded >= int.MaxValue ? int.MaxValue : Math.Max(1, (int)rounded);
+            return true;
         }
     }
 }

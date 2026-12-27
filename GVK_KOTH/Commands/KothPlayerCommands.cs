@@ -39,7 +39,7 @@ namespace GVK.Koth.Commands
                 if (zone.Active && identityId != 0)
                 {
                     GpsMarkers.Add(identityId, GpsMarkers.ZoneName(zone.Name), "King of the Hill: open", zone.Center,
-                        GpsMarkers.OpenColor, TimeSpan.FromHours(3));
+                        GpsMarkers.OpenColor, zones.OpenGpsLifetime(zone, now));
                     gpsAdded++;
                 }
             }

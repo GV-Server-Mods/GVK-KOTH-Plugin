@@ -17,6 +17,9 @@ namespace GVK.Koth.Core
         public List<string> ForcedOn { get; set; } = new List<string>();
         public List<string> ForcedOff { get; set; } = new List<string>();
 
+        /// <summary>Markers sent to every player, re-sent on join with their real end time (GpsMarkerBook).</summary>
+        public List<GpsMarkerSave> GpsMarkers { get; set; } = new List<GpsMarkerSave>();
+
         public NpcZoneSave GetNpcZone(long gridId) => NpcZones.FirstOrDefault(z => z.GridId == gridId);
 
         public ZoneSave GetZone(string name)
