@@ -165,6 +165,31 @@ namespace GVK.Koth.Tests
             Assert.False(ZoneLifecycle.Warned(5, new List<int> { 0, -10 }));
             Assert.False(ZoneLifecycle.Warned(5, null));
         }
+
+        [Fact]
+        public void Stopped_disabled_or_removed_pick_is_not_warned_spawned_or_shown_as_next()
+        {
+            var flying = new ZoneProfile { Name = "FlyingKOTH", Attach = ZoneAttach.NpcTag, Activation = ZoneActivation.Slot };
+            Assert.True(ZoneLifecycle.MayOpen(flying, stopped: false));
+            Assert.False(ZoneLifecycle.MayOpen(flying, stopped: true));
+            Assert.False(ZoneLifecycle.MayOpen(new ZoneProfile { Name = "FlyingKOTH", Enabled = false }, stopped: false));
+            Assert.False(ZoneLifecycle.MayOpen(null, stopped: false));
+        }
+    }
+
+    public class KeptZoneMarkerTests
+    {
+        [Fact]
+        public void Open_and_warned_zones_keep_their_markers()
+        {
+            Assert.Equal(new[] { "KOTH KharToba", "KOTH FlyingKOTH" }, MarkerText.KeptZoneMarkers(true, new[] { "KharToba", "FlyingKOTH" }));
+        }
+
+        [Fact]
+        public void Markers_or_plugin_switched_off_keeps_none()
+        {
+            Assert.Empty(MarkerText.KeptZoneMarkers(false, new[] { "KharToba", "FlyingKOTH" }));
+        }
     }
 
     public class JoinWatcherTests

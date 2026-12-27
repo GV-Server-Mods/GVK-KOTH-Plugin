@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using GVK.Koth.Core.Config;
 
 namespace GVK.Koth.Core
 {
@@ -39,6 +40,12 @@ namespace GVK.Koth.Core
                 return lifetimeEndUtc.Value - utcNow;
             return fallback;
         }
+
+        /// <summary>
+        /// Whether a picked zone can still open: configured, enabled and not stopped with !koth stop. Only such a
+        /// zone is warned, spawned, re-sent or shown as next.
+        /// </summary>
+        public static bool MayOpen(ZoneProfile profile, bool stopped) => profile != null && profile.Enabled && !stopped;
 
         /// <summary>True once the first warning for a slot starting this many minutes from now has gone out.</summary>
         public static bool Warned(double minutesUntilStart, IEnumerable<int> warningMinutes) =>

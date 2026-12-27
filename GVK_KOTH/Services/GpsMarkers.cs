@@ -25,7 +25,8 @@ namespace GVK.Koth.Services
         private static readonly List<IMyGps> Existing = new List<IMyGps>();
         private static JoinWatcher _joins = NewJoinWatcher();
 
-        private static bool Enabled => Plugin.Instance?.Config?.AddGpsMarkers != false;
+        /// <summary>AddGpsMarkers. Removing markers works either way, so switching it off clears them.</summary>
+        public static bool Enabled => Plugin.Instance?.Config?.AddGpsMarkers != false;
 
         private static JoinWatcher NewJoinWatcher() => new JoinWatcher(TimeSpan.FromSeconds(15));
 
@@ -42,14 +43,14 @@ namespace GVK.Koth.Services
             MyAPIGateway.Players.GetPlayers(Players);
             var due = _joins.Due(Players.Where(p => p != null && !p.IsBot).Select(p => p.IdentityId), utcNow);
             Players.Clear();
-            return Enabled ? due : new List<long>();
+            return due;
         }
 
         public static List<long> OnlinePlayers()
         {
             Players.Clear();
             MyAPIGateway.Players.GetPlayers(Players);
-            var online = Enabled ? Players.Where(p => p != null && !p.IsBot && p.IdentityId != 0).Select(p => p.IdentityId).ToList() : new List<long>();
+            var online = Players.Where(p => p != null && !p.IsBot && p.IdentityId != 0).Select(p => p.IdentityId).ToList();
             Players.Clear();
             return online;
         }
@@ -104,9 +105,6 @@ namespace GVK.Koth.Services
         /// <summary>Removes the marker from every online player (e.g. when a zone closes).</summary>
         public static void RemoveForAll(string name)
         {
-            if (!Enabled)
-                return;
-
             Players.Clear();
             MyAPIGateway.Players.GetPlayers(Players);
             foreach (var player in Players)

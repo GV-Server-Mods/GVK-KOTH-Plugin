@@ -15,6 +15,13 @@ namespace GVK.Koth.Core
 
         public static string UpcomingDescription(DateTime startUtc) => $"{UpcomingPrefix}{startUtc:HH:mm} UTC";
 
+        /// <summary>
+        /// The zone markers a player keeps: those of the zones open or warned now, or none when markers or the
+        /// plugin are switched off.
+        /// </summary>
+        public static HashSet<string> KeptZoneMarkers(bool markersOn, IEnumerable<string> zones) =>
+            markersOn ? new HashSet<string>(zones.Select(ZoneName), StringComparer.Ordinal) : new HashSet<string>(StringComparer.Ordinal);
+
         /// <summary>An open or "opens at" marker this plugin made, for any zone, current or not.</summary>
         public static bool IsZoneMarker(string name, string description) =>
             name != null && name.StartsWith("KOTH ", StringComparison.Ordinal) && description != null

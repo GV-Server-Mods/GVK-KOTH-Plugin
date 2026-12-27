@@ -93,7 +93,18 @@ namespace GVK.Koth.Zones
         }
 
         /// <summary>Switches the KOTH rules off while the plugin's master switch is off.</summary>
-        public void SuspendRules() => _rules.Stop();
+        public void SuspendRules()
+        {
+            _rules.Stop();
+            // Switched off by a reload: online players lose their open and "opens at" markers.
+            if (_refreshMarkers)
+            {
+                _refreshMarkers = false;
+                var none = MarkerText.KeptZoneMarkers(false, Enumerable.Empty<string>());
+                foreach (long identityId in GpsMarkers.OnlinePlayers())
+                    GpsMarkers.RemoveZoneMarkersExcept(identityId, none);
+            }
+        }
 
         /// <summary>Builds the zones from the config, keeping saved bars and loot queues.</summary>
         public void Rebuild()
@@ -180,8 +191,7 @@ namespace GVK.Koth.Zones
         {
             var open = zones.Where(z => z.Active && z.Profile.Mode != ZoneMode.RulesOnly).ToList();
             var warned = WarnedZones(now).Where(w => !open.Any(z => NameIs(z.Name, w.Profile.Name))).ToList();
-            var current = new HashSet<string>(
-                open.Select(z => GpsMarkers.ZoneName(z.Name)).Concat(warned.Select(w => GpsMarkers.ZoneName(w.Profile.Name))));
+            var current = MarkerText.KeptZoneMarkers(GpsMarkers.Enabled, open.Select(z => z.Name).Concat(warned.Select(w => w.Profile.Name)));
             var had = GpsMarkers.RemoveZoneMarkersExcept(identityId, current);
 
             foreach (var zone in open)
@@ -210,7 +220,7 @@ namespace GVK.Koth.Zones
             }
         }
 
-        private bool MayOpen(ZoneProfile profile) => profile != null && profile.Enabled && !_forcedOff.Contains(profile.Name);
+        private bool MayOpen(ZoneProfile profile) => ZoneLifecycle.MayOpen(profile, profile != null && _forcedOff.Contains(profile.Name));
 
         private static bool NameIs(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
@@ -442,8 +452,9 @@ namespace GVK.Koth.Zones
             if (next.Slot == null)
                 return null;
 
+            // A stopped or disabled pick won't open, so it isn't shown as next.
             var profile = Profile(GetOrPick(next.Slot, next.Start));
-            return profile == null ? ((ZoneProfile, DateTime)?)null : (profile, next.Start);
+            return MayOpen(profile) ? (profile, next.Start) : ((ZoneProfile, DateTime)?)null;
         }
 
         /// <summary>Spawns a picked zone's SpawnGroup (Flying KOTH) once per slot occurrence.</summary>
